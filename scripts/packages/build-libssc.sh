@@ -22,8 +22,40 @@ BUILD="${PWD}/build/${PKG}"
 rm -rf "$SRC" "$STAGE" "$BUILD"
 mkdir -p "$BUILD/DEBIAN"
 
-echo "[build-libssc] 克隆 libssc 源码"
-git clone https://codeberg.org/DylanVanAssche/libssc.git "$SRC"
+# Pin the upstream HEAD verified on 2026-12-31 (libssc 0.4.4).
+# Codeberg smart-HTTP clone can return transient 504; use its source archive.
+LIBSSC_REV=cbc717593c6f7b8c3c1c8cf7530803e750ed3e65
+LIBSSC_SHA256=a10fef7957f5cbfcd87dd416efd46386f429c21d5222759c84fc47bc9492974a
+ARCHIVE="$BUILD/libssc-source.tar.gz"
+echo "[build-libssc] 下载固定提交 ${LIBSSC_REV}"
+wget --timeout=45 --tries=3 --waitretry=5 --retry-on-http-error=429,500,502,503,504 \
+  "https://codeberg.org/DylanVanAssche/libssc/archive/${LIBSSC_REV}.tar.gz" -O "$ARCHIVE"
+printf '%s  %s\n' "$LIBSSC_SHA256" "$ARCHIVE" | sha256sum --check --status
+python3 - "$ARCHIVE" "$SRC" <<'PYARCHIVE'
+import pathlib
+import sys
+import tarfile
+
+archive_path = pathlib.Path(sys.argv[1])
+destination = pathlib.Path(sys.argv[2])
+with tarfile.open(archive_path, "r:*") as archive:
+    members = archive.getmembers()
+    for member in members:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or not path.parts or path.parts[0] != "libssc" or ".." in path.parts:
+            raise ValueError("Unexpected source archive path: " + member.name)
+        if not (member.isdir() or member.isreg()):
+            raise ValueError("Unexpected source archive entry type: " + member.name)
+    if not any(member.name == "libssc/meson.build" and member.isreg() for member in members):
+        raise ValueError("Source archive is missing meson.build")
+    # Use a temporary sibling directory; never overwrite a source tree.
+    unpacked = destination.with_name(destination.name + "-unpacked")
+    unpacked.mkdir()
+    archive.extractall(unpacked, members=members, filter="data")
+    (unpacked / "libssc").rename(destination)
+    unpacked.rmdir()
+PYARCHIVE
+rm -f "$ARCHIVE"
 
 cp patches/wait_for_qmi_service.patch "$SRC/"
 ( cd "$SRC"
