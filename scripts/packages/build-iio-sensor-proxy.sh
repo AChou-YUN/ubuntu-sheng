@@ -32,7 +32,27 @@ mkdir -p "$WORK" "$BUILD/DEBIAN"
 echo "[build-iio] 下载 iio-sensor-proxy ${VER}"
 wget -q "https://gitlab.freedesktop.org/hadess/iio-sensor-proxy/-/archive/${VER}/iio-sensor-proxy-${VER}.tar.gz" \
      -O "$WORK/src.tar.gz"
-tar -xzf "$WORK/src.tar.gz" -C "$WORK"
+# The upstream .tar.gz URL sometimes returns bzip2. Python detects the
+# compression from the contents without requiring external tar helpers.
+python3 - "$WORK" "$VER" <<'PYARCHIVE'
+import pathlib
+import sys
+import tarfile
+
+work = pathlib.Path(sys.argv[1])
+root = "iio-sensor-proxy-" + sys.argv[2]
+with tarfile.open(work / "src.tar.gz", "r:*") as archive:
+    members = archive.getmembers()
+    for member in members:
+        path = pathlib.PurePosixPath(member.name)
+        if path.is_absolute() or not path.parts or path.parts[0] != root or ".." in path.parts:
+            raise ValueError("Unexpected source archive path: " + member.name)
+        if not (member.isdir() or member.isreg()):
+            raise ValueError("Unexpected source archive entry type: " + member.name)
+    if not any(member.name == root + "/meson.build" and member.isreg() for member in members):
+        raise ValueError("Source archive is missing meson.build")
+    archive.extractall(work, members=members, filter="data")
+PYARCHIVE
 
 if ! command -v meson >/dev/null 2>&1; then
   pip3 install --user --upgrade meson
